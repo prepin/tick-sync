@@ -11,6 +11,14 @@ import (
 
 // Handle runs one sync cycle.
 func (u *SyncGoogleTasksToTickTickUseCase) Handle(ctx context.Context) (SyncGoogleTasksToTickTickResult, error) {
+	result, syncErr := u.sync(ctx)
+	if reminderErr := u.createGoogleReconnectReminder(ctx, syncErr); reminderErr != nil {
+		return result, errors.Join(syncErr, reminderErr)
+	}
+	return result, syncErr
+}
+
+func (u *SyncGoogleTasksToTickTickUseCase) sync(ctx context.Context) (SyncGoogleTasksToTickTickResult, error) {
 	googleTasks, err := u.google.ListUncompleted(ctx)
 	if err != nil {
 		return SyncGoogleTasksToTickTickResult{}, fmt.Errorf("list uncompleted google tasks: %w", err)

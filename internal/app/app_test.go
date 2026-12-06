@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +59,75 @@ func TestNewAllowsMissingTickTickAccessToken(t *testing.T) {
 		t.Fatalf("new app: %v", err)
 	}
 	t.Cleanup(func() { application.Close() })
+}
+
+// Retries a failed TickTick reminder, then records one reminder per Google access token across restarts.
+func TestAppGoogleReconnectReminderRetriesAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	server, tickTickAttempts := newGoogleReconnectTestServer(t)
+	ctx := t.Context()
+	cfg := config.Config{
+		DBPath:             filepath.Join(t.TempDir(), "tick-sync.db"),
+		GoogleTokenURL:     server.URL + "/token",
+		GoogleTaskListID:   "@default",
+		TickTickAPIBaseURL: server.URL + "/ticktick",
+	}
+	first, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+	t.Cleanup(func() { first.Close() })
+	tokens, err := oauthtokens.New(first.db)
+	if err != nil {
+		t.Fatalf("open token repository: %v", err)
+	}
+	tickTickToken := oauthtokens.Token{AccessToken: "ticktick-token"}
+	if err := tokens.Save(ctx, oauthtokens.ProviderTickTick, tickTickToken); err != nil {
+		t.Fatalf("save TickTick token: %v", err)
+	}
+	job := first.jobs[0].(*googletasksyncjob.Job)
+	if err := job.Execute(ctx); !errors.Is(err, oauthtokens.ErrTokenNotFound) || tickTickAttempts.Load() != 0 {
+		t.Fatalf("expected missing Google token without a reminder, got %v, attempts: %d", err, tickTickAttempts.Load())
+	}
+	token := oauthtokens.Token{
+		AccessToken: "expired-token", RefreshToken: "revoked-refresh-token", ExpiresAt: time.Now().Add(-time.Hour),
+	}
+	if err := tokens.Save(ctx, oauthtokens.ProviderGoogle, token); err != nil {
+		t.Fatalf("save expired Google token: %v", err)
+	}
+	if err := job.Execute(ctx); err == nil || !strings.Contains(err.Error(), "status 503") {
+		t.Fatalf("expected TickTick reminder creation error, got %v", err)
+	}
+	if err := job.Execute(ctx); err == nil || !strings.Contains(err.Error(), "invalid_grant") {
+		t.Fatalf("expected Google sync error after reminder retry, got %v", err)
+	}
+	if got := tickTickAttempts.Load(); got != 2 {
+		t.Fatalf("expected the reminder to succeed on retry, got %d attempts", got)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close app: %v", err)
+	}
+
+	second, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatalf("restart app: %v", err)
+	}
+	t.Cleanup(func() { second.Close() })
+	job = second.jobs[0].(*googletasksyncjob.Job)
+	if err := job.Execute(ctx); err == nil || tickTickAttempts.Load() != 2 {
+		t.Fatalf("expected sync error without a duplicate reminder, got %v, attempts: %d", err, tickTickAttempts.Load())
+	}
+	tokens, err = oauthtokens.New(second.db)
+	if err != nil {
+		t.Fatalf("reopen token repository: %v", err)
+	}
+	token.AccessToken = "replacement-token"
+	if err := tokens.Save(ctx, oauthtokens.ProviderGoogle, token); err != nil {
+		t.Fatalf("save replacement Google token: %v", err)
+	}
+	if err := job.Execute(ctx); err == nil || tickTickAttempts.Load() != 3 {
+		t.Fatalf("expected a reminder for the replacement token, got %v, attempts: %d", err, tickTickAttempts.Load())
+	}
 }
 
 // Persists expiry reminders across app restarts and allows another reminder for a replacement TickTick token.
@@ -246,6 +316,45 @@ func newTestAppWithRunners(t *testing.T, runners []Runner) *App {
 	application.web = nil
 	t.Cleanup(func() { application.Close() })
 	return application
+}
+
+// Rejects Google refresh requests and accepts TickTick reminders after the first attempt fails.
+func newGoogleReconnectTestServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var tickTickAttempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			if r.Method != http.MethodPost || r.FormValue("grant_type") != "refresh_token" {
+				t.Errorf("expected Google token refresh, got %s %s", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+		case "/ticktick/task":
+			var task struct {
+				Title   string `json:"title"`
+				Content string `json:"content"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&task); err != nil {
+				t.Errorf("decode TickTick task: %v", err)
+			}
+			if r.Method != http.MethodPost || task.Title != "Reconnect Google Tasks — token refresh failed" ||
+				!strings.Contains(task.Content, "Connect Google Tasks") {
+				t.Errorf("unexpected TickTick reminder: %s %+v", r.Method, task)
+			}
+			if tickTickAttempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"ticktick-reminder"}`))
+		default:
+			t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, &tickTickAttempts
 }
 
 type testRunner struct {

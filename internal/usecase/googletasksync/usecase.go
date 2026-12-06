@@ -8,6 +8,7 @@ type SyncGoogleTasksToTickTickUseCase struct {
 	google            GoogleTasksGateway
 	ticktick          TickTickGateway
 	repo              SyncedTaskRepository
+	googleTokens      GoogleTokenRepository
 	postSyncAction    PostSyncAction
 	delayTodayImports bool
 	location          *time.Location
@@ -16,6 +17,13 @@ type SyncGoogleTasksToTickTickUseCase struct {
 
 // Option configures the use case.
 type Option func(*SyncGoogleTasksToTickTickUseCase)
+
+// WithGoogleTokenReminders enables TickTick reminders when Google token refresh fails.
+func WithGoogleTokenReminders(tokens GoogleTokenRepository) Option {
+	return func(u *SyncGoogleTasksToTickTickUseCase) {
+		u.googleTokens = tokens
+	}
+}
 
 // WithClock sets the clock used to record sync timestamps.
 func WithClock(now func() time.Time) Option {

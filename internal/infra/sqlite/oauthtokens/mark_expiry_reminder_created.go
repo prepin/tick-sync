@@ -11,7 +11,7 @@ UPDATE oauth_tokens
 SET expiry_reminder_task_id = ?, expiry_reminder_created_at = ?
 WHERE provider = ? AND access_token = ?;`
 
-// MarkExpiryReminderCreated records the Google reminder for the current provider token.
+// MarkExpiryReminderCreated records the expiry reminder for the current provider token.
 func (r *Repo) MarkExpiryReminderCreated(
 	ctx context.Context,
 	provider string,

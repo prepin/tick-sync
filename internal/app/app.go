@@ -144,6 +144,7 @@ func (a *App) configureSync(ctx context.Context, tokenRepo *oauthtokens.Repo) er
 		a.cfg.GooglePostSyncAction,
 		googletasksync.WithTodayImportDelay(a.cfg.GoogleTodayImportDelay),
 		googletasksync.WithLocation(a.cfg.Location),
+		googletasksync.WithGoogleTokenReminders(tokenRepo),
 	)
 	reminderUC := tickticktokenreminder.New(
 		tokenRepo, ticktick, google, tickticktokenreminder.WithLocation(a.cfg.Location),

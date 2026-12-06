@@ -54,6 +54,9 @@ func New(ctx context.Context, cfg config.Config, tokens TokenStore) (*Client, er
 			Endpoint:     googleoauth.Endpoint,
 			Scopes:       []string{tasksapi.TasksScope},
 		}
+		if cfg.GoogleTokenURL != "" {
+			oauthConfig.Endpoint.TokenURL = cfg.GoogleTokenURL
+		}
 
 		httpClient = oauth2.NewClient(ctx, &dbTokenSource{
 			config: oauthConfig,
@@ -93,12 +96,15 @@ func (s *dbTokenSource) Token() (*oauth2.Token, error) {
 		return token, nil
 	}
 	if token.RefreshToken == "" {
-		return nil, oauthtokens.ErrTokenNotFound
+		return nil, &googletasksync.GoogleTokenRefreshError{
+			TokenUpdatedAt: stored.UpdatedAt,
+			Err:            oauthtokens.ErrTokenNotFound,
+		}
 	}
 
 	refreshed, err := s.config.TokenSource(ctx, token).Token()
 	if err != nil {
-		return nil, fmt.Errorf("refresh google oauth token: %w", err)
+		return nil, &googletasksync.GoogleTokenRefreshError{TokenUpdatedAt: stored.UpdatedAt, Err: err}
 	}
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = token.RefreshToken

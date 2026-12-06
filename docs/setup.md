@@ -28,7 +28,9 @@ Tick Sync requests this Google OAuth scope:
 https://www.googleapis.com/auth/tasks
 ```
 
-The auth request uses offline access so Google returns a refresh token. If sync logs `invalid_grant`, the stored Google refresh token was revoked or expired. Open `http://localhost:8080/` and connect Google Tasks again.
+The auth request uses offline access so Google returns a refresh token. If automatic refresh fails, Tick Sync creates a `Reconnect Google Tasks — token refresh failed` task in TickTick. It records one reminder per Google access token. If TickTick cannot accept the task, Tick Sync logs the error and retries on the next sync if refresh still fails.
+
+If the reminder appears or sync logs `invalid_grant`, open `http://localhost:8080/`. Select **Connect Google Tasks** to reconnect.
 
 ## TickTick
 
